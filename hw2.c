@@ -158,7 +158,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->p4d.visited = true;
 	walk->p4d.va = (unsigned long)p4d;
 	walk->p4d.val = p4d_val(*p4d);
-	walk->p4d.folded = pgd_folded(*pgd); // Notice that pgd_folded says if p4d is folded and so on
+	walk->p4d.folded = mm_p4d_folded(mm); 
 	walk->p4d.huge = false;
 	if (!walk->p4d.folded) {
 		if (p4d_none(*p4d) || p4d_bad(*p4d) || !p4d_present(*p4d))
@@ -169,7 +169,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->pud.visited = true;
 	walk->pud.va = (unsigned long)pud;
 	walk->pud.val = pud_val(*pud);
-	walk->pud.folded = p4d_folded(*p4d);
+	walk->pud.folded = mm_pud_folded(mm);
 	if (!walk->pud.folded) {
 		if (pud_none(*pud) || pud_bad(*pud) || !pud_present(*pud))
 			return;
@@ -185,7 +185,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->pmd.visited = true;
 	walk->pmd.va = (unsigned long)pmd;
 	walk->pmd.val = pmd_val(*pmd);
-	walk->pmd.folded = pud_folded(*pud);
+	walk->pmd.folded = mm_pmd_folded(mm);
 	if (!walk->pmd.folded) {
 		if (pmd_none(*pmd) || pmd_bad(*pmd) || !pmd_present(*pmd))
 			return;
@@ -197,7 +197,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 		}
 	}
 
-	pte = pte_offset_map(pmd, va);
+	pte = pte_offset_kernel(pmd, va);
 	if (!pte)
 		return;
 
@@ -208,7 +208,6 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->pte.huge = false;
 
 	if (!pte_present(*pte)) {
-		pte_unmap(pte);
 		return;
 	}
 
@@ -216,7 +215,6 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->pa = (pfn << PAGE_SHIFT) | (va & ~PAGE_MASK);
 	walk->status = SUCCESS;
 
-	pte_unmap(pte);
 }
 
 /* Translate virtual address to physical address, 0 is used as error value */
