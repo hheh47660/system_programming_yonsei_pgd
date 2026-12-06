@@ -271,7 +271,7 @@ static void populate_code_page_table_walks(struct mm_struct *mm, struct trace_da
 		return;
 
 	page_table_walk(mm, destination->code_range.start.va, &destination->page_table_walk_info[0]);
-	page_table_walk(mm, destination->code_range.end.va - 1, &destination->page_table_walk_info[1]);
+	page_table_walk(mm, destination->code_range.end.va, &destination->page_table_walk_info[1]);
 }
 
 /* Populate trace with given mm_struct for all segments */
@@ -389,10 +389,10 @@ static void print_simple_region(struct seq_file *s, const char *name, struct add
 		return;
 	}
 
-	seq_printf(s, "\n%s [0x%lx, 0x%lx)", name, range.start.va, range.end.va);
-	seq_printf(s, "\n\tfirst VA: 0x%lx\n\tfirst PA: ", range.start.va);
+	seq_printf(s, "\n%s [0x%lx, 0x%lx)", name, range.start.va, range.end.va + 1);
+	seq_printf(s, "\n\tfirst VA: 0x%lx\tfirst PA: ", range.start.va);
 	print_physical_addr_or_error(s, range.start);
-	seq_printf(s, "\n\tlast VA: 0x%lx\n\tlast PA: ", range.end.va - 1);
+	seq_printf(s, "\n\tlast VA: 0x%lx\t\t last PA: ", range.end.va);
 	print_physical_addr_or_error(s, range.end);
 }
 
@@ -422,13 +422,13 @@ static int hello_seq_show(struct seq_file *s, void *v)
 		if (!t->code_range.valid) {
 			seq_printf(s, "\nCode: N/A");
 		} else {
-			seq_printf(s, "\nCode [0x%lx, 0x%lx)", t->code_range.start.va, t->code_range.end.va);
+			seq_printf(s, "\nCode [0x%lx, 0x%lx)", t->code_range.start.va, t->code_range.end.va + 1);
 			seq_printf(s, "\n\tfirst VA: 0x%lx", t->code_range.start.va);
 			print_page_table_walk(s, t->page_table_walk_info[0]);
 			seq_printf(s, "\n\tfirst PA: ");
 			print_physical_addr_or_error(s, t->code_range.start);
 
-			seq_printf(s, "\n\tlast VA: 0x%lx", t->code_range.end.va - 1);
+			seq_printf(s, "\n\tlast VA: 0x%lx", t->code_range.end.va);
 			print_page_table_walk(s, t->page_table_walk_info[1]);
 			seq_printf(s, "\n\tlast PA: ");
 			print_physical_addr_or_error(s, t->code_range.end);
