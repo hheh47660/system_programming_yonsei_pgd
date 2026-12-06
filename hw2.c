@@ -20,28 +20,78 @@
 #define STUDENT_ID "2026848368"
 #define STUDENT_NAME "Simone Rea"
 #define SECONDS_TO_ELAPSE 10
-#define NUMBER_OF_TRACKS 5
+#define NUMBER_OF_TRACES 5
 
 MODULE_AUTHOR("Simone, Rea");
 MODULE_LICENSE("GPL");
+
+typedef enum {
+	CHANGED,
+	NOT_PRESENT,
+	HUGE,
+	SUCCESS
+} page_table_walk_status;
+
+struct addr {
+	unsigned long va; /* virtual address */
+	unsigned long pa; /* physical address */
+	page_table_walk_status status;
+	const char *huge_level;
+};
+
+struct addr_range {
+	struct addr start;
+	struct addr end;
+	bool valid;
+};
+
+struct page_table_addr {
+	unsigned long va; /* virtual address */
+	unsigned long val;
+	bool folded; /* true if the page table entry is folded */
+	bool huge; /* true if the page table entry is a leaf when should not be */
+	bool visited;
+};
+
+struct page_table_walk {
+	unsigned long va; /* virtual address */
+	unsigned long pa;
+	struct page_table_addr pgd;
+	struct page_table_addr p4d;
+	struct page_table_addr pud;
+	struct page_table_addr pmd;
+	struct page_table_addr pte;
+
+	page_table_walk_status status;
+	const char *huge_level;
+};
 
 /* Never copy struct task_struct; store only extracted values */
 struct trace_data {
 	int sample_num;
 	pid_t pid;
-	char comm[TASK_COMM_LEN];
+	char comm[TASK_COMM_LEN]; // Command name
 	u64 start_time_sec;
 	u64 collection_uptime_sec;
 	unsigned long pgd_base;
+
 	/* Add Code, Data, Heap, Stack bounds and page table walk fields here */
+	struct addr_range code_range;
+	struct addr_range data_range;
+	struct addr_range heap_range;
+	struct addr_range stack_range;
+
+	/* Page table walk information */
+	struct page_table_walk page_table_walk_info[2]; // First if start of code segment, second if end of code segment
 };
 
-static DEFINE_MUTEX(data_lock);
 struct _info {
-	struct trace_data tracks[NUMBER_OF_TRACKS];
+	struct trace_data traces[NUMBER_OF_TRACES];
 	int count;         /* Number of currently stored traces (0..5) */
 	int total_samples; /* Monotonic sample counter */
 } info;
+
+static DEFINE_MUTEX(data_lock);
 
 static void routine(struct work_struct *work);
 static DECLARE_DELAYED_WORK(my_work, routine);
@@ -69,18 +119,185 @@ static void hello_seq_stop(struct seq_file *s, void *v)
 }
 
 /* Shift traces left when buffer is full and append the newest trace */
-static void push_track(struct trace_data *new_trace)
+static void push_trace(struct trace_data *new_trace)
 {
-	if (info.count < NUMBER_OF_TRACKS) {
-		info.tracks[info.count] = *new_trace;
+	if (info.count < NUMBER_OF_TRACES) {
+		info.traces[info.count] = *new_trace;
 		info.count++;
 	} else {
-		memmove(&info.tracks[0], &info.tracks[1],
-			(NUMBER_OF_TRACKS - 1) * sizeof(struct trace_data));
-		info.tracks[NUMBER_OF_TRACKS - 1] = *new_trace;
+		memmove(&info.traces[0], &info.traces[1],
+			(NUMBER_OF_TRACES - 1) * sizeof(struct trace_data));
+		info.traces[NUMBER_OF_TRACES - 1] = *new_trace;
 	}
 }
 
+/* Wake the page tables storing each virtual and physical address */
+static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_table_walk *walk)
+{
+	pgd_t *pgd;
+	p4d_t *p4d;
+	pud_t *pud;
+	pmd_t *pmd;
+	pte_t *pte;
+	unsigned long pfn;
+
+	memset(walk, 0, sizeof(*walk));
+	walk->va = va;
+	walk->status = NOT_PRESENT;
+
+	pgd = pgd_offset(mm, va);
+	walk->pgd.visited = true;
+	walk->pgd.va = (unsigned long)pgd;
+	walk->pgd.val = pgd_val(*pgd);
+	walk->pgd.folded = false;
+	walk->pgd.huge = false;
+	if (pgd_none(*pgd) || pgd_bad(*pgd) || !pgd_present(*pgd))
+		return;
+
+	p4d = p4d_offset(pgd, va);
+	walk->p4d.visited = true;
+	walk->p4d.va = (unsigned long)p4d;
+	walk->p4d.val = p4d_val(*p4d);
+	walk->p4d.folded = pgd_folded(*pgd); // Notice that pgd_folded says if p4d is folded and so on
+	walk->p4d.huge = false;
+	if (!walk->p4d.folded) {
+		if (p4d_none(*p4d) || p4d_bad(*p4d) || !p4d_present(*p4d))
+			return;
+	}
+
+	pud = pud_offset(p4d, va);
+	walk->pud.visited = true;
+	walk->pud.va = (unsigned long)pud;
+	walk->pud.val = pud_val(*pud);
+	walk->pud.folded = p4d_folded(*p4d);
+	if (!walk->pud.folded) {
+		if (pud_none(*pud) || pud_bad(*pud) || !pud_present(*pud))
+			return;
+		if (pud_leaf(*pud)) {
+			walk->pud.huge = true;
+			walk->status = HUGE;
+			walk->huge_level = "PUD";
+			return;
+		}
+	}
+
+	pmd = pmd_offset(pud, va);
+	walk->pmd.visited = true;
+	walk->pmd.va = (unsigned long)pmd;
+	walk->pmd.val = pmd_val(*pmd);
+	walk->pmd.folded = pud_folded(*pud);
+	if (!walk->pmd.folded) {
+		if (pmd_none(*pmd) || pmd_bad(*pmd) || !pmd_present(*pmd))
+			return;
+		if (pmd_leaf(*pmd)) {
+			walk->pmd.huge = true;
+			walk->status = HUGE;
+			walk->huge_level = "PMD";
+			return;
+		}
+	}
+
+	pte = pte_offset_map(pmd, va);
+	if (!pte)
+		return;
+
+	walk->pte.visited = true;
+	walk->pte.va = (unsigned long)pte;
+	walk->pte.val = pte_val(*pte);
+	walk->pte.folded = false;
+	walk->pte.huge = false;
+
+	if (!pte_present(*pte)) {
+		pte_unmap(pte);
+		return;
+	}
+
+	pfn = pte_pfn(*pte);
+	walk->pa = (pfn << PAGE_SHIFT) | (va & ~PAGE_MASK);
+	walk->status = SUCCESS;
+
+	pte_unmap(pte);
+}
+
+/* Translate virtual address to physical address, 0 is used as error value */
+static void physical_address_translation(struct mm_struct *mm, unsigned long va, struct addr *result)
+{
+	struct page_table_walk walk;
+	page_table_walk(mm, va, &walk);
+
+	result->va = va;
+	result->status = walk.status;
+	result->huge_level = walk.huge_level;
+	if (walk.status == SUCCESS) {
+		result->pa = walk.pa;
+	} else {
+		result->pa = 0;
+	}
+}
+
+static void populate_range(struct mm_struct *mm, unsigned long lo, unsigned long hi, struct addr_range *range)
+{
+	if (lo == 0 || hi <= lo) {
+		range->valid = false;
+		return;
+	}
+
+	range->valid = true;
+	range->start.va = lo;
+	range->end.va = hi;
+
+	physical_address_translation(mm, lo, &range->start);
+	physical_address_translation(mm, hi - 1, &range->end);
+}
+
+/* Populate segment information */
+static void populate_segments_info(struct mm_struct *mm, struct trace_data *destination)
+{
+	struct vm_area_struct *vma;
+
+	populate_range(mm, mm->start_code, mm->end_code, &destination->code_range);
+	populate_range(mm, mm->start_data, mm->end_data, &destination->data_range);
+	populate_range(mm, mm->start_brk, mm->brk, &destination->heap_range);
+
+	vma = find_vma(mm, mm->start_stack);
+	if (vma && vma->vm_start <= mm->start_stack && mm->start_stack < vma->vm_end) {
+		populate_range(mm, vma->vm_start, vma->vm_end, &destination->stack_range);
+	} else {
+		destination->stack_range.valid = false;
+	}
+}
+
+static void populate_code_page_table_walks(struct mm_struct *mm, struct trace_data *destination)
+{
+	if (!destination->code_range.valid)
+		return;
+
+	page_table_walk(mm, destination->code_range.start.va, &destination->page_table_walk_info[0]);
+	page_table_walk(mm, destination->code_range.end.va - 1, &destination->page_table_walk_info[1]);
+}
+
+/* Populate trace with given mm_struct for all segments */
+static void populate_trace(struct task_struct *task, struct mm_struct *mm, struct trace_data *destination)
+{
+	memset(destination, 0, sizeof(*destination));
+
+	destination->pid = task->pid;
+	get_task_comm(destination->comm, task);
+	destination->start_time_sec = div_u64(task->start_boottime, NSEC_PER_SEC);
+	destination->collection_uptime_sec = ktime_get_boottime_seconds();
+	destination->pgd_base = (unsigned long)mm->pgd;
+
+	mmap_read_lock(mm);
+	/* Read Code, Data, Heap, Stack bounds and walk page tables here */
+	populate_segments_info(mm, destination);
+	populate_code_page_table_walks(mm, destination);
+	mmap_read_unlock(mm);
+
+	mmput(mm);
+	put_task_struct(task);
+}
+
+/* Routine ran by workqueue */
 static void routine(struct work_struct *work)
 {
 	struct task_struct *p, *latest_task = NULL;
@@ -88,12 +305,12 @@ static void routine(struct work_struct *work)
 	struct trace_data tmp;
 
 	rcu_read_lock();
-	/* Compare thread-group leaders by full-precision start time, breaking ties by larger PID */
 	for_each_process(p) {
 		/* Exclude kernel threads and tasks without a user address space */
 		if ((p->flags & PF_KTHREAD) || !p->mm)
 			continue;
 
+		/* Compare threads by start time (start_boottime), breaking ties by larger PID */
 		if (!latest_task ||
 		    p->start_boottime > latest_task->start_boottime ||
 		    (p->start_boottime == latest_task->start_boottime && p->pid > latest_task->pid)) {
@@ -115,30 +332,73 @@ static void routine(struct work_struct *work)
 		goto reschedule;
 	}
 
-	memset(&tmp, 0, sizeof(tmp));
-	tmp.pid = latest_task->pid;
-	get_task_comm(tmp.comm, latest_task);
-	tmp.start_time_sec = div_u64(latest_task->start_boottime, NSEC_PER_SEC);
-	tmp.collection_uptime_sec = ktime_get_boottime_seconds();
-	tmp.pgd_base = (unsigned long)mm->pgd;
-
-	mmap_read_lock(mm);
-	/* Read Code, Data, Heap, Stack bounds and walk page tables here */
-	mmap_read_unlock(mm);
-
-	mmput(mm);
-	put_task_struct(latest_task);
+	populate_trace(latest_task, mm, &tmp);
 
 	mutex_lock(&data_lock);
 	info.total_samples++;
 	tmp.sample_num = info.total_samples;
-	push_track(&tmp);
+	push_trace(&tmp);
 	mutex_unlock(&data_lock);
 
 reschedule:
 	schedule_delayed_work(&my_work, HZ * SECONDS_TO_ELAPSE);
 }
 
+/* Print the physical address or error message in case of translation error */
+static void print_physical_addr_or_error(struct seq_file *s, struct addr addr)
+{
+	if (addr.status == SUCCESS) {
+		seq_printf(s, "0x%lx", addr.pa);
+	} else if (addr.status == HUGE) {
+		if (addr.huge_level)
+			seq_printf(s, "HUGE (%s)", addr.huge_level);
+		else
+			seq_printf(s, "HUGE");
+	} else if (addr.status == CHANGED) {
+		seq_printf(s, "CHANGED");
+	} else {
+		seq_printf(s, "NOT_PRESENT");
+	}
+}
+
+/* Print the page table address or error message */
+static void print_page_table_addr(struct seq_file *s, const char *level, struct page_table_addr addr)
+{
+	if (!addr.visited)
+		return;
+
+	if (addr.folded) {
+		seq_printf(s, "\n\t%s: FOLDED", level);
+	} else {
+		seq_printf(s, "\n\t%s: 0x%lx, 0x%lx", level, addr.va, addr.val);
+	}
+}
+
+/* Print the page table walk */
+static void print_page_table_walk(struct seq_file *s, struct page_table_walk walk)
+{
+	print_page_table_addr(s, "PGD", walk.pgd);
+	print_page_table_addr(s, "P4D", walk.p4d);
+	print_page_table_addr(s, "PUD", walk.pud);
+	print_page_table_addr(s, "PMD", walk.pmd);
+	print_page_table_addr(s, "PTE", walk.pte);
+}
+
+static void print_simple_region(struct seq_file *s, const char *name, struct addr_range range)
+{
+	if (!range.valid) {
+		seq_printf(s, "\n%s: N/A", name);
+		return;
+	}
+
+	seq_printf(s, "\n%s [0x%lx, 0x%lx)", name, range.start.va, range.end.va);
+	seq_printf(s, "\n\tfirst VA: 0x%lx\n\tfirst PA: ", range.start.va);
+	print_physical_addr_or_error(s, range.start);
+	seq_printf(s, "\n\tlast VA: 0x%lx\n\tlast PA: ", range.end.va - 1);
+	print_physical_addr_or_error(s, range.end);
+}
+
+/* Print general information and traces */
 static int hello_seq_show(struct seq_file *s, void *v)
 {
 	int i;
@@ -151,15 +411,35 @@ static int hello_seq_show(struct seq_file *s, void *v)
 
 	mutex_lock(&data_lock);
 	for (i = 0; i < info.count; i++) {
-		struct trace_data *t = &info.tracks[i];
+		struct trace_data *t = &info.traces[i];
 		seq_printf(s, "\n[Trace #%d]\n", i);
 		seq_printf(s, "Sample: %d\n", t->sample_num);
 		seq_printf(s, "Collection uptime (s): %llu\n", t->collection_uptime_sec);
 		seq_printf(s, "Command: %s\n", t->comm);
 		seq_printf(s, "PID: %d\n", t->pid);
 		seq_printf(s, "Start time (s): %llu\n", t->start_time_sec);
-		seq_printf(s, "PGD base: 0x%lx\n", t->pgd_base);
+		seq_printf(s, "PGD base: 0x%lx", t->pgd_base);
+
 		/* Print Code, Data, Heap, Stack and VA -> PA translations here */
+		if (!t->code_range.valid) {
+			seq_printf(s, "\nCode: N/A");
+		} else {
+			seq_printf(s, "\nCode [0x%lx, 0x%lx)", t->code_range.start.va, t->code_range.end.va);
+			seq_printf(s, "\n\tfirst VA: 0x%lx", t->code_range.start.va);
+			print_page_table_walk(s, t->page_table_walk_info[0]);
+			seq_printf(s, "\n\tfirst PA: ");
+			print_physical_addr_or_error(s, t->code_range.start);
+
+			seq_printf(s, "\n\tlast VA: 0x%lx", t->code_range.end.va - 1);
+			print_page_table_walk(s, t->page_table_walk_info[1]);
+			seq_printf(s, "\n\tlast PA: ");
+			print_physical_addr_or_error(s, t->code_range.end);
+		}
+
+		print_simple_region(s, "Data", t->data_range);
+		print_simple_region(s, "Heap", t->heap_range);
+		print_simple_region(s, "Stack", t->stack_range);
+		seq_printf(s, "\n");
 	}
 	mutex_unlock(&data_lock);
 
@@ -203,4 +483,4 @@ static void __exit hello_exit(void)
 }
 
 module_init(hello_init);
-module_exit(hello_exit);
+module_exit(hello_exit);	
