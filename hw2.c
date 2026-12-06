@@ -392,7 +392,7 @@ static void print_simple_region(struct seq_file *s, const char *name, struct add
 	seq_printf(s, "\n%s [0x%lx, 0x%lx)", name, range.start.va, range.end.va + 1);
 	seq_printf(s, "\n\tfirst VA: 0x%lx\tfirst PA: ", range.start.va);
 	print_physical_addr_or_error(s, range.start);
-	seq_printf(s, "\n\tlast VA: 0x%lx\t\t last PA: ", range.end.va);
+	seq_printf(s, "\n\tlast VA: 0x%lx\t\tlast PA: ", range.end.va);
 	print_physical_addr_or_error(s, range.end);
 }
 
