@@ -136,9 +136,8 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	pgd_t *pgd;
 	p4d_t *p4d;
 	pud_t *pud;
-	pmd_t *pmd;
-	pte_t *pte;
-	pte_t entry;
+	pmd_t *pmd, pmdval;
+	pte_t *pte, entry;
 	unsigned long pfn;
 
 	/* Initialize struct page_table_walk */
@@ -207,15 +206,16 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	}
 
 	/* Page Table Entry */
-	pte = pte_offset_map(pmd, va);
-	if (!pte) {
-		walk->status = CHANGED;      
+	pmdval = READ_ONCE(*pmd);           
+	pte = pte_offset_kernel(pmd, va);
+	entry = ptep_get(pte);             
+	walk->pte.va = (unsigned long)pte;
+
+	if (!pmd_same(pmdval, READ_ONCE(*pmd))) {
+		walk->status = CHANGED;
 		return;
 	}
-	entry = ptep_get(pte);     
-	walk->pte.va = (unsigned long) pte;
-	pte_unmap(pte);
-	
+
 	walk->pte.visited = true;
 	walk->pte.val = pte_val(entry);
 	walk->pte.folded = false;
