@@ -138,6 +138,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	pud_t *pud;
 	pmd_t *pmd;
 	pte_t *pte;
+	pte_t entry;
 	unsigned long pfn;
 
 	/* Initialize struct page_table_walk */
@@ -174,7 +175,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->pud.val = pud_val(*pud);
 	walk->pud.folded = mm_pud_folded(mm);
 	if (!walk->pud.folded) {
-		if (pud_none(*pud) || pud_bad(*pud) || !pud_present(*pud))
+		if (pud_none(*pud) || !pud_present(*pud))
 			return;
 		if (pud_leaf(*pud)) {
 			walk->pud.huge = true;
@@ -182,6 +183,8 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 			walk->huge_level = "PUD";
 			return;
 		}
+		if (pud_bad(*pud))
+			return;
 	}
 
 	/* Page Middle Directory */
@@ -191,7 +194,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	walk->pmd.val = pmd_val(*pmd);
 	walk->pmd.folded = mm_pmd_folded(mm);
 	if (!walk->pmd.folded) {
-		if (pmd_none(*pmd) || pmd_bad(*pmd) || !pmd_present(*pmd))
+		if (pmd_none(*pmd) || !pmd_present(*pmd))
 			return;
 		if (pmd_leaf(*pmd)) {
 			walk->pmd.huge = true;
@@ -199,25 +202,31 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 			walk->huge_level = "PMD";
 			return;
 		}
+		if (pmd_bad(*pmd))
+			return;
 	}
 
 	/* Page Table Entry */
-	pte = pte_offset_kernel(pmd, va);
-	if (!pte)
+	pte = pte_offset_map(pmd, va);
+	if (!pte) {
+		walk->status = CHANGED;      
 		return;
-
+	}
+	entry = ptep_get(pte);     
+	walk->pte.va = (unsigned long) pte;
+	pte_unmap(pte);
+	
 	walk->pte.visited = true;
-	walk->pte.va = (unsigned long)pte;
-	walk->pte.val = pte_val(*pte);
+	walk->pte.val = pte_val(entry);
 	walk->pte.folded = false;
 	walk->pte.huge = false;
 
-	if (!pte_present(*pte)) {
+	if (!pte_present(entry)) {
 		return;
 	}
 
 	/* Page Frame Number */ 
-	pfn = pte_pfn(*pte);
+	pfn = pte_pfn(entry);
 	walk->pa = (pfn << PAGE_SHIFT) | (va & ~PAGE_MASK);
 	walk->status = SUCCESS;
 
