@@ -7,6 +7,9 @@ default:
 	$(MAKE) -C $(KDIR) M=$(PWD) modules
 	rmmod $(target)
 	insmod $(target).ko
+first:
+	$(MAKE) -C $(KDIR) M=$(PWD) modules
+	insmod $(target).ko
 git:
 	git pull
 	$(MAKE) -C $(KDIR) M=$(PWD) modules
