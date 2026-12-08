@@ -66,7 +66,6 @@ struct page_table_walk {
 	const char *huge_level;
 };
 
-/* Never copy struct task_struct; store only extracted values */
 struct trace_data {
 	int sample_num;
 	pid_t pid;
@@ -141,10 +140,12 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	pte_t *pte;
 	unsigned long pfn;
 
+	/* Initialize struct page_table_walk */
 	memset(walk, 0, sizeof(*walk));
 	walk->va = va;
 	walk->status = NOT_PRESENT;
 
+	/* Page Global Directory */
 	pgd = pgd_offset(mm, va);
 	walk->pgd.visited = true;
 	walk->pgd.va = (unsigned long)pgd;
@@ -154,6 +155,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 	if (pgd_none(*pgd) || pgd_bad(*pgd) || !pgd_present(*pgd))
 		return;
 
+	/* Page 4 Directory */
 	p4d = p4d_offset(pgd, va);
 	walk->p4d.visited = true;
 	walk->p4d.va = (unsigned long)p4d;
@@ -165,6 +167,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 			return;
 	}
 
+	/* Page Upper Directory */
 	pud = pud_offset(p4d, va);
 	walk->pud.visited = true;
 	walk->pud.va = (unsigned long)pud;
@@ -181,6 +184,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 		}
 	}
 
+	/* Page Middle Directory */
 	pmd = pmd_offset(pud, va);
 	walk->pmd.visited = true;
 	walk->pmd.va = (unsigned long)pmd;
@@ -197,6 +201,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 		}
 	}
 
+	/* Page Table Entry */
 	pte = pte_offset_kernel(pmd, va);
 	if (!pte)
 		return;
@@ -211,6 +216,7 @@ static void page_table_walk(struct mm_struct *mm, unsigned long va, struct page_
 		return;
 	}
 
+	/* Page Frame Number */ 
 	pfn = pte_pfn(*pte);
 	walk->pa = (pfn << PAGE_SHIFT) | (va & ~PAGE_MASK);
 	walk->status = SUCCESS;
@@ -233,6 +239,7 @@ static void physical_address_translation(struct mm_struct *mm, unsigned long va,
 	}
 }
 
+/* Populate struct addr_range */ 
 static void populate_range(struct mm_struct *mm, unsigned long lo, unsigned long hi, struct addr_range *range)
 {
 	if (lo == 0 || hi <= lo) {
@@ -265,6 +272,7 @@ static void populate_segments_info(struct mm_struct *mm, struct trace_data *dest
 	}
 }
 
+/* Populate code's page table walks in struct trace_data */ 
 static void populate_code_page_table_walks(struct mm_struct *mm, struct trace_data *destination)
 {
 	if (!destination->code_range.valid)
@@ -302,6 +310,7 @@ static void routine(struct work_struct *work)
 	struct mm_struct *mm;
 	struct trace_data tmp;
 
+	/* We look at each process, exclued Kernel Threads and pick most recent one */
 	rcu_read_lock();
 	for_each_process(p) {
 		/* Exclude kernel threads and tasks without a user address space */
@@ -323,7 +332,7 @@ static void routine(struct work_struct *work)
 	if (!latest_task)
 		goto reschedule;
 
-	/* Safely acquire a reference to mm; skip if the process exited */
+	/* Safely acquire a reference to mm and skip if the process exited */
 	mm = get_task_mm(latest_task);
 	if (!mm) {
 		put_task_struct(latest_task);
@@ -382,6 +391,7 @@ static void print_page_table_walk(struct seq_file *s, struct page_table_walk wal
 	print_page_table_addr(s, "PTE", walk.pte);
 }
 
+/* Used to print standard region informations (Heap, Stack, Data) */
 static void print_simple_region(struct seq_file *s, const char *name, struct addr_range range)
 {
 	if (!range.valid) {
@@ -408,6 +418,7 @@ static int hello_seq_show(struct seq_file *s, void *v)
 	seq_printf(s, "Page size: %lu\n", PAGE_SIZE);
 
 	mutex_lock(&data_lock);
+	/* For each process in the global array we print informations */ 
 	for (i = 0; i < info.count; i++) {
 		struct trace_data *t = &info.traces[i];
 		seq_printf(s, "\n[Trace #%d]\n", i);
@@ -418,7 +429,7 @@ static int hello_seq_show(struct seq_file *s, void *v)
 		seq_printf(s, "Start time (s): %llu\n", t->start_time_sec);
 		seq_printf(s, "PGD base: 0x%lx", t->pgd_base);
 
-		/* Print Code, Data, Heap, Stack and VA -> PA translations here */
+		/* Print segments Information and Code traces */
 		if (!t->code_range.valid) {
 			seq_printf(s, "\nCode: N/A");
 		} else {
